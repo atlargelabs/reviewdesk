@@ -1,6 +1,6 @@
-// An SSH_ASKPASS helper for the app's encrypted review key only. OpenSSH reads
-// the response from an anonymous pipe. Never put passphrases in arguments,
-// environment variables, files or the clipboard.
+// SSH_ASKPASS for dedicated review keys only. OpenSSH reads the response
+// from an anonymous pipe. Key creation also receives its input by pipe.
+// Never put passphrases in arguments, environment variables, files or the clipboard.
 import AppKit
 
 @main struct ReviewPrompt {
@@ -9,6 +9,19 @@ import AppKit
         guard proc_pidpath(getppid(), &parent, UInt32(parent.count)) > 0,
               String(cString:parent) == "/usr/bin/ssh-keygen",
               isatty(STDOUT_FILENO) == 0 else { exit(1) }
+        if ProcessInfo.processInfo.environment["REVIEWDESK_KEYGEN_PIPE"] == "1" {
+            // Don't buffer beyond this line: ssh-keygen launches a second
+            // helper with the same stdin to read the confirmation line.
+            var line = Data(), byte: UInt8 = 0
+            while line.count <= 255, read(STDIN_FILENO,&byte,1) == 1 {
+                line.append(byte)
+                if byte == 10, line.count > 1 {
+                    FileHandle.standardOutput.write(line)
+                    return
+                }
+            }
+            exit(1)
+        }
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         let prompt = NSAlert()

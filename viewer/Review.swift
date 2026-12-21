@@ -187,9 +187,29 @@ enum Status: String {
     var problem: Bool { self == .invalid || self == .removed || self == .changed || self == .claim }
 }
 
-// No shell, key search, forwarded agent, PDF-supplied paths or document actions.
-// Use the existing ssh-keygen protocol. The optional AskPass UI only runs on
-// the reviewer's own Mac, launched directly by OpenSSH after a confirmation.
+// Call stock OpenSSH directly. No shell, key search, forwarded agent or
+// document-supplied arguments. AskPass runs only for explicit local key actions.
+enum ReviewSSH {
+    enum Prompt { case sign, create }
+    static func run(_ args: [String], prompt: Prompt? = nil, input: FileHandle = .nullDevice) throws -> Bool {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath:"/usr/bin/ssh-keygen")
+        p.arguments = args
+        var env = ["PATH":"/usr/bin:/bin", "SSH_ASKPASS_REQUIRE":"never"]
+        if let prompt {
+            env["SSH_ASKPASS_REQUIRE"] = "force"
+            env["SSH_ASKPASS"] = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/ReviewPrompt").path
+            if prompt == .create { env["REVIEWDESK_KEYGEN_PIPE"] = "1" }
+        }
+        p.environment = env
+        p.standardInput = input
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        try p.run(); p.waitUntilExit()
+        return p.terminationStatus == 0
+    }
+}
+
 struct Vault {
     let root: URL
     let document: String?
@@ -212,17 +232,22 @@ struct Vault {
             guard Question.validDocument(document) else { throw ReviewError("Invalid document scope.") }
             storage = root.appendingPathComponent("documents").appendingPathComponent(document)
         } else { storage = root }
-        let fields = try String(contentsOf: root.appendingPathComponent("reviewer.pub"), encoding:.utf8)
-            .split(whereSeparator: { $0.isWhitespace })
-        guard fields.count >= 2, fields[0] == "ssh-ed25519", let raw = Data(base64Encoded:String(fields[1])) else {
-            throw ReviewError("Expected a dedicated Ed25519 review key.")
-        }
-        fingerprint = "SHA256:" + Data(SHA256.hash(data:raw)).base64EncodedString().replacingOccurrences(of:"=", with:"")
+        let publicKey = try Self.readPublicKey(root)
+        fingerprint = publicKey.fingerprint
         let pin = try String(contentsOf: root.appendingPathComponent("fingerprint"), encoding:.utf8)
             .trimmingCharacters(in:.whitespacesAndNewlines)
         guard fingerprint == pin else { throw ReviewError("Reviewer key changed. Check your independent fingerprint record.") }
         let signer = document == nil ? "fdl-reviewer" : "reviewdesk-reviewer"
-        allowed = Data("\(signer) ssh-ed25519 \(fields[1])\n".utf8)
+        allowed = Data("\(signer) ssh-ed25519 \(publicKey.encoded)\n".utf8)
+    }
+    static func readPublicKey(_ root: URL) throws -> (encoded: String, fingerprint: String) {
+        let fields = try String(contentsOf:root.appendingPathComponent("reviewer.pub"),encoding:.utf8)
+            .split(whereSeparator: { $0.isWhitespace })
+        guard fields.count >= 2, fields[0] == "ssh-ed25519", let raw = Data(base64Encoded:String(fields[1])) else {
+            throw ReviewError("Expected a dedicated Ed25519 review key.")
+        }
+        let fingerprint = "SHA256:" + Data(SHA256.hash(data:raw)).base64EncodedString().replacingOccurrences(of:"=",with:"")
+        return (String(fields[1]), fingerprint)
     }
     func ids() throws -> [String] {
         if !fm.fileExists(atPath:active.path) {
@@ -241,21 +266,6 @@ struct Vault {
         }
         return all.sorted()
     }
-    private func run(_ args: [String], prompt: Bool = false, input: FileHandle = .nullDevice) throws -> Bool {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath:"/usr/bin/ssh-keygen")
-        p.arguments = args
-        p.environment = ["PATH":"/usr/bin:/bin", "SSH_ASKPASS_REQUIRE":"never"]
-        if prompt {
-            p.environment?["SSH_ASKPASS_REQUIRE"] = "force"
-            p.environment?["SSH_ASKPASS"] = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/ReviewPrompt").path
-        }
-        p.standardInput = input
-        p.standardOutput = FileHandle.nullDevice
-        p.standardError = FileHandle.nullDevice
-        try p.run(); p.waitUntilExit()
-        return p.terminationStatus == 0
-    }
     private func matches(_ packet: Data, signature: URL) throws -> Bool {
         let path = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try fm.createDirectory(at:path, withIntermediateDirectories:false, attributes:[.posixPermissions:0o700])
@@ -265,7 +275,7 @@ struct Vault {
         try allowed.write(to:key); try packet.write(to:text)
         let input = try FileHandle(forReadingFrom:text)
         defer { try? input.close() }
-        return try run(["-Y","verify","-f",key.path,"-I",identity,"-n",namespace,
+        return try ReviewSSH.run(["-Y","verify","-f",key.path,"-I",identity,"-n",namespace,
                         "-s",signature.path], input:input)
     }
     func status(_ id: String, _ q: Question?) throws -> Status {
@@ -299,10 +309,10 @@ struct Vault {
         defer { try? fm.removeItem(at:path); try? fm.removeItem(at:signed) }
         try q.packet.write(to:path, options:.withoutOverwriting)
         let key = root.appendingPathComponent("reviewer").path
-        guard fm.fileExists(atPath:key), try !run(["-y","-P","","-f",key]) else {
+        guard fm.fileExists(atPath:key), try !ReviewSSH.run(["-y","-P","","-f",key]) else {
             throw ReviewError("An encrypted, dedicated reviewer key is required.")
         }
-        guard try run(["-Y","sign","-f",key,"-n",namespace,path.path], prompt:true),
+        guard try ReviewSSH.run(["-Y","sign","-f",key,"-n",namespace,path.path], prompt:.sign),
               try matches(q.packet,signature:signed) else {
             throw ReviewError("Signing cancelled or verification failed. No approval saved.")
         }

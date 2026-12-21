@@ -1,46 +1,34 @@
 #!/bin/bash
-# Reviewer's Mac only. No download, no admin privileges, no signing during setup.
+# Build and install locally. No demo, key setup or administrator privileges.
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")"
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
-folder="$HOME/.reviewdesk"
-app="$HOME/Applications/ReviewDesk.app"
-echo 'Build ReviewDesk locally and open the practice PDF.'
-echo '  1  Try the reader without creating a signing key (default)'
-echo '  2  Enable signing on this private reviewer Mac'
-echo '  q  Quit'
-read -r -p 'Choose [1/2/q]: ' answer
-case "${answer:-1}" in
-    1) ;;
-    2) if [[ -e "$HOME/.fdl-review" && ! -e "$folder" ]]; then
-        echo 'Existing FDL identity detected. See README → Upgrading before enabling signing.'; exit 1
-       fi ;;
-    *) exit 0 ;;
-esac
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
-if [[ ! -e "$app" ]]; then
-    bash scripts/build.sh "$tmp/ReviewDesk.app"
-    mkdir -p "$HOME/Applications"
-    mv "$tmp/ReviewDesk.app" "$app"
-else
-    echo 'Using installed app. To upgrade, quit and move the old .app aside first. Keep ~/.reviewdesk.'
-fi
-if [[ "$answer" == 2 ]]; then
-    if [[ ! -e "$folder" ]]; then
-        echo 'Choose a NEW nonempty passphrase, not your login or Git credentials.'
-        ssh-keygen -t ed25519 -C 'ReviewDesk approval' -f "$tmp/reviewer"
-        if ssh-keygen -y -P '' -f "$tmp/reviewer" >/dev/null 2>&1; then
-            echo 'Empty passphrase: no key installed. Please start again.'; exit 1
-        fi
-        mkdir "$folder"
-        mv "$tmp/reviewer" "$tmp/reviewer.pub" "$folder/"
-        ssh-keygen -lf "$folder/reviewer.pub" | awk '{print $2}' > "$folder/fingerprint"
+applications="$HOME/Applications"
+app="$applications/ReviewDesk.app"
+if [[ -e "$app" || -L "$app" ]]; then
+    if [[ -L "$app" || $(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Contents/Info.plist" 2>/dev/null) != $(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' viewer/Info.plist) ]]; then
+        echo "Not replacing an unrecognized app at $app" >&2
+        exit 1
     fi
-    [[ -s "$folder/reviewer" && -s "$folder/reviewer.pub" && -s "$folder/fingerprint" ]] || { echo 'Incomplete setup. Check your private key backup.'; exit 1; }
-    echo 'Keep a separate record of this fingerprint:'
-    ssh-keygen -lf "$folder/reviewer.pub"
 fi
-echo "Installed: $app"
-open -a "$app" "$PWD/examples/quickstart.pdf"
+mkdir -p "$applications"
+work=$(mktemp -d "$applications/.ReviewDesk-install.XXXXXX")
+backup="$work/Previous.app"
+installed=0
+cleanup() {
+    if [[ -e "$backup" && "$installed" == 0 ]]; then
+        if [[ -e "$app" || -L "$app" ]] || ! mv "$backup" "$app"; then
+            printf 'The previous app is still at %s\n' "$backup" >&2
+            return
+        fi
+    fi
+    rm -rf "$work"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+bash scripts/build.sh "$work/ReviewDesk.app"
+if [[ -e "$app" ]]; then mv "$app" "$backup"; fi
+mv "$work/ReviewDesk.app" "$app"
+installed=1
+printf 'Installed: %s\nOpen ReviewDesk to read a PDF or create a key in the Reviewer Keys menu.\n' "$app"

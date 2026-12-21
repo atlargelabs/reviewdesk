@@ -59,5 +59,57 @@ import PDFKit
         try legacy.sign(item)
         let status = try legacy.status(item.id,item); precondition(status == .verified)
         print("Disposable approval, audit, isolation, withdrawal and legacy checks passed.")
+
+        let keys = ReviewerKeys(root:folder)
+        let original = try keys.active(in:keys.list())
+        precondition(original?.id == ReviewerKey.originalID && original?.root == folder)
+        let fresh = ReviewerKeys(root:folder.appendingPathComponent("fresh"))
+        let freshActive = try fresh.active(in:fresh.list()); precondition(freshActive == nil)
+        try fresh.select(nil)
+        precondition(!FileManager.default.fileExists(atPath:fresh.root.path))
+        let first = try fresh.create(name:"First",passphrase:"disposable-test-only")
+        try fresh.select(first.id)
+        let firstActive = try fresh.active(in:fresh.list()); precondition(firstActive == first)
+        do {
+            _ = try keys.create(name:"Empty passphrase",passphrase:"")
+            fatalError("created a key with an empty passphrase")
+        } catch is ReviewError {}
+        let personal = try keys.create(name:"Personal",passphrase:"disposable-test-only")
+        let work = try keys.create(name:"Work",passphrase:"disposable-test-only")
+        let list = try keys.list()
+        precondition(list.count == 3 && list.contains(personal) && list.contains(work), "Listed \(list), created \(personal) and \(work)")
+        do {
+            _ = try keys.create(name:" personal ",passphrase:"disposable-test-only")
+            fatalError("accepted an ambiguous key name")
+        } catch is ReviewError {}
+        let own = try Vault(root:personal.root,document:paper.document)
+        let separate = try Vault(root:work.root,document:paper.document)
+        precondition(own.fingerprint != separate.fingerprint && own.fingerprint != store.fingerprint)
+        let permissions = try FileManager.default.attributesOfItem(atPath:personal.root.path)[.posixPermissions] as? NSNumber
+        precondition(permissions?.intValue == 0o700)
+        do {
+            try keys.select("../reviewer")
+            fatalError("selected an arbitrary path")
+        } catch is ReviewError {}
+        let invalid = work.root.appendingPathComponent("fingerprint")
+        try Data("invalid".utf8).write(to:invalid)
+        do {
+            try keys.select(work.id)
+            fatalError("selected a key with a mismatched fingerprint")
+        } catch is ReviewError {}
+        try Data(separate.fingerprint.utf8).write(to:invalid)
+        try keys.select(personal.id)
+        let personalActive = try ReviewerKeys(root:folder).active(in:list); precondition(personalActive == personal)
+        try own.sign(q)
+        let ownStatus = try own.status(q.id,q); precondition(ownStatus == .verified)
+        try keys.select(work.id)
+        let workActive = try keys.active(in:list); precondition(workActive == work)
+        let workStatus = try separate.status(q.id,q); precondition(workStatus == .pending)
+        let legacyStatus = try legacy.status(item.id,item); precondition(legacyStatus == .verified)
+        try keys.select(nil)
+        let none = try keys.active(in:list); precondition(none == nil)
+        try keys.select(ReviewerKey.originalID)
+        let originalAgain = try keys.active(in:list); precondition(originalAgain == original)
+        print("Encrypted key creation, activation, pinned identities and isolated approvals passed.")
     }
 }

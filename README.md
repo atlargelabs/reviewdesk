@@ -16,17 +16,17 @@ cd reviewdesk
 bash Install.command
 ```
 
-You can also double-click **Install.command** in Finder. Press **Return** to try the viewer without creating a key. Setup builds `~/Applications/ReviewDesk.app` and opens the one-page practice PDF. It does not change your default PDF viewer.
+You can also double-click **Install.command** in Finder. It installs or updates `~/Applications/ReviewDesk.app` without opening a PDF, creating keys or changing your default PDF viewer.
 
-1. Click **DEMO-01** to compare the typeset formula with the exact approval packet.
-2. **DEMO-02** is intentionally wrong. Add a note and click **Copy issue**. Paste it where you want to report it. Nothing is submitted automatically.
-3. **DEMO-03** is open. There's no sign button for an unanswered question.
+Open ReviewDesk and use **⌘O**, or use Finder → **Open With → ReviewDesk**. Use the original downloaded PDF, not a print-to-PDF copy. In Preview and most other viewers badge links just open this guide. The viewer also accepts the [FDL technical report](https://github.com/atlargelabs/fdl/blob/main/reports/technical-report.pdf) with its original per-answer protocol. You can read answers and use **Copy issue** without a key. Nothing is submitted automatically.
 
-**Ready to sign?** Run the installer again and choose **2**. Set a new nonempty review passphrase when OpenSSH asks. Save the public fingerprint separately and back up the private `~/.reviewdesk/` folder securely. The installer reuses an existing identity; option 1 does not disable an already configured key. Do not use a Git key, share your passphrase or install a signing identity on an assistant-controlled account.
+### Manage reviewer keys
 
-Reopen the demo, choose **Review & sign DEMO-01**, check the ID and key fingerprint, confirm, then unlock your dedicated key. Reopen the PDF to see **Verified**. Use **Withdraw & copy** to undo that practice decision locally. Nothing is written into the PDF. This is not a PDF certificate signature.
+- Choose **Reviewer Keys → Create Reviewer Key…** to create and activate a dedicated signing identity. Give it a name and a new, nonempty passphrase. Don't reuse your Mac password or Git credentials, share your passphrase, or create signing keys on an assistant-controlled account.
+- Choose **Reviewer Keys → Active Reviewer Key** to switch keys or select **Read Only**. Your selection persists across launches. Each key has its own approvals; switch back to see or withdraw approvals made with another key you own.
+- Use **Reviewer Keys → Show Active Key Fingerprint…** to record the public fingerprint separately. Back up the entire private `~/.reviewdesk/` folder securely.
 
-For other documents, use **⌘O** or Finder → **Open With → ReviewDesk**. Use the original downloaded PDF, not a print-to-PDF copy. In Preview and most other viewers badge links just open this guide. The viewer also accepts the [FDL technical report](https://github.com/atlargelabs/fdl/blob/main/reports/technical-report.pdf) with its original per-answer protocol.
+To sign, select an answered item awaiting review and choose **Review & sign…**. Compare the typeset answer with the exact approval packet, check the ID and key fingerprint, and unlock the dedicated key. The answer is then marked **Verified** for that key. Unanswered items can't be signed. Nothing is written into the PDF. This is not a PDF certificate signature. The [practice PDF](examples/quickstart.pdf) is available separately if you want to try this first.
 
 ### Check an updated document
 
@@ -34,7 +34,9 @@ Open the new PDF. ReviewDesk checks your active receipts for that document. **Au
 
 ### Upgrading
 
-Quit ReviewDesk, move the old `.app` aside, and rerun the installer from a trusted revision. Keep the private folder. If upgrading from the original FDL prototype, back up `~/.fdl-review/` first. With both apps closed and **only if `~/.reviewdesk/` does not exist**, rename the original private folder to `~/.reviewdesk/` on your private Mac. The app uses that same dedicated key and preserves FDL receipt paths within it. Verify the independent fingerprint. Do not merge different identities or commit either folder.
+Quit ReviewDesk and rerun the installer from a trusted revision. It replaces the app bundle but leaves the private folder alone. An existing ReviewDesk identity appears as **Original reviewer key** and is active by default unless you've explicitly selected another key or **Read Only**.
+
+If upgrading from the original FDL prototype, back up `~/.fdl-review/` first. With both apps closed and **only if `~/.reviewdesk/` does not exist**, rename the original private folder to `~/.reviewdesk/` on your private Mac before creating any new keys. ReviewDesk uses that same dedicated key and preserves FDL receipt paths within it. Verify the independent fingerprint. Do not merge different identities or commit either folder.
 
 ## Write a reviewable PDF
 
@@ -58,7 +60,7 @@ Copy [reviewdesk.sty](latex/reviewdesk.sty) next to your `.tex` file. Use a perm
 ## Development
 
 - `make hooks` opts this clone into the tracked Git hooks. Pre-commit checks staged scripts, whitespace, private key markers and vault files. Pre-push runs the Mac checks on macOS and package tests when TeX and Poppler are available, from the actual Git revision. Cloning does not activate hooks automatically.
-- `make viewer-test` uses PDFKit, SwiftUI, OpenSSH and a temporary test identity. It builds and locally code-signs a throwaway app. No installed key or manual interaction. Pass an optional legacy fixture via `bash scripts/check.sh examples/quickstart.pdf /path/to/technical-report.pdf`.
+- `make viewer-test` uses PDFKit, SwiftUI, OpenSSH and disposable test identities. It tests fresh installation and upgrade in a temporary home. No installed key or manual interaction. Pass an optional legacy fixture via `bash scripts/check.sh examples/quickstart.pdf /path/to/technical-report.pdf`.
 - `make latex-test` requires Python 3, Poppler (`pdfinfo`) and Tectonic. `OFFLINE=1 make latex-test` uses cached resources. Select a TeX Live engine with `ENGINE=xelatex`, `ENGINE=lualatex` or `ENGINE=pdflatex`. `make example` replaces the checked-in sample; use Tectonic 0.17.0 with the same resources for byte comparisons.
 - `make check` runs both suites. GitHub Actions runs the Mac viewer suite and three TeX Live jobs on pushes to main and pull requests. CI does not publish binaries, handle real credentials or sign documents for users.
 

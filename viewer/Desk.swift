@@ -19,19 +19,24 @@ final class ReviewPDFView: PDFView {
     @Published var note = ""
     @Published var message = ""
     @Published var error: String?
+    @Published private(set) var keyChoices = [ReviewerKey]()
+    @Published private(set) var activeKey: ReviewerKey?
+    private let reviewerKeys: ReviewerKeys
     var vault: Vault?
     var stored = Set<String>()
     var questions = [String:Question]()
     var order = [String]()
     var current: Question? { questions[selected] }
     var problems: [String] { order.filter { statuses[$0]?.problem == true } }
-    override init() {
+    init(reviewerKeys: ReviewerKeys = ReviewerKeys(root:Vault.standard)) {
+        self.reviewerKeys = reviewerKeys
         super.init()
         // Require the URL callback, not an unrelated Swift method with similar labels.
         precondition(responds(to:#selector(PDFViewDelegate.pdfViewWillClick(onLink:with:))))
         viewer.delegate = self
         viewer.autoScales = true
         viewer.displayMode = .singlePageContinuous
+        refresh()
     }
     func open(_ url: URL) {
         do {
@@ -46,23 +51,81 @@ final class ReviewPDFView: PDFView {
         } catch { self.error = error.localizedDescription }
     }
     func refresh() {
-        guard let paper else { return }
-        vault = nil; statuses = [:]; stored = []
-        order = paper.questions.map(\.id)
+        vault = nil; stored = []; activeKey = nil
+        let items = paper?.questions ?? []
+        order = items.map(\.id)
+        statuses = Dictionary(uniqueKeysWithValues:items.map { q in
+            (q.id,paper?.audit(q.id,q.answered ? .pending : .open) ?? .open)
+        })
         do {
-            if !FileManager.default.fileExists(atPath:Vault.standard.appendingPathComponent("fingerprint").path) {
-                for q in paper.questions { statuses[q.id] = paper.audit(q.id, q.answered ? .pending : .open) }
-                message = "Read-only. Run Install.command and choose signing to set up your key."
-                return
-            }
-            let store = try Vault(root:Vault.standard,document:paper.document)
+            keyChoices = try reviewerKeys.list()
+            activeKey = try reviewerKeys.active(in:keyChoices)
+            guard let activeKey, let paper else { return }
+            let store = try Vault(root:activeKey.root,document:paper.document)
             let files = try store.ids()
-            stored = Set(files)
-            order += files.filter { questions[$0] == nil }
+            let ids = order + files.filter { questions[$0] == nil }
             var audit = [String:Status]()
-            for id in order { audit[id] = paper.audit(id, try store.status(id,questions[id])) }
-            vault = store; statuses = audit
-        } catch { self.error = "Cannot audit. Check ReviewDesk setup. " + error.localizedDescription }
+            for id in ids { audit[id] = paper.audit(id,try store.status(id,questions[id])) }
+            vault = store; statuses = audit; stored = Set(files); order = ids
+        } catch { self.error = "Cannot load reviewer state. " + error.localizedDescription }
+    }
+    func useReviewerKey(_ id: String?) {
+        do {
+            try reviewerKeys.select(id)
+            if activeKey?.id != id { note = "" }
+            message = ""; filter = "All"
+            refresh()
+            if !order.contains(selected) { select(problems.first ?? order.first ?? "") }
+        } catch { self.error = error.localizedDescription }
+    }
+    func createReviewerKey() {
+        let fm = FileManager.default
+        if reviewerKeys.root == Vault.standard, !fm.fileExists(atPath:reviewerKeys.root.path),
+           fm.fileExists(atPath:fm.homeDirectoryForCurrentUser.appendingPathComponent(".fdl-review").path) {
+            error = "An original FDL identity exists. Follow the Upgrading instructions in the ReviewDesk README before creating another key."
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = "Create a reviewer key"
+        alert.informativeText = "Choose a new, nonempty passphrase for this dedicated key. Don't use your Mac password or Git credentials."
+        let name = NSTextField(), passphrase = NSSecureTextField(), confirm = NSSecureTextField()
+        name.placeholderString = "Key name (e.g. Personal)"
+        passphrase.placeholderString = "New passphrase"
+        confirm.placeholderString = "Repeat passphrase"
+        name.setAccessibilityLabel("Reviewer key name")
+        passphrase.setAccessibilityLabel("New passphrase")
+        confirm.setAccessibilityLabel("Repeat passphrase")
+        let fields = NSStackView(views:[name,passphrase,confirm])
+        fields.orientation = .vertical; fields.alignment = .width; fields.spacing = 8
+        fields.frame = NSRect(x:0,y:0,width:320,height:82)
+        alert.accessoryView = fields
+        alert.addButton(withTitle:"Create Key"); alert.addButton(withTitle:"Cancel")
+        name.nextKeyView = passphrase; passphrase.nextKeyView = confirm
+        alert.window.initialFirstResponder = name
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let secret = passphrase.stringValue, repeated = confirm.stringValue
+        passphrase.stringValue = ""; confirm.stringValue = ""
+        guard secret == repeated else { error = "The passphrases don't match. No key was added."; return }
+        do {
+            let key = try reviewerKeys.create(name:name.stringValue,passphrase:secret)
+            useReviewerKey(key.id)
+            if activeKey == key { showReviewerFingerprint() }
+            else { refresh(); error = "The key was created but couldn't be activated. Choose it from the Reviewer Keys menu." }
+        } catch { self.error = error.localizedDescription }
+    }
+    func showReviewerFingerprint() {
+        guard let activeKey else { return }
+        do {
+            let fingerprint = try Vault(root:activeKey.root).fingerprint
+            let alert = NSAlert()
+            alert.messageText = "Reviewer key: \(activeKey.name)"
+            alert.informativeText = "\(fingerprint)\n\nKeep a separate record of this public fingerprint and securely back up your private ~/.reviewdesk/ folder."
+            alert.addButton(withTitle:"Done"); alert.addButton(withTitle:"Copy Fingerprint")
+            if alert.runModal() == .alertSecondButtonReturn {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(fingerprint,forType:.string)
+            }
+        } catch { self.error = error.localizedDescription }
     }
     func select(_ id: String) {
         guard order.contains(id) else { return }
@@ -106,8 +169,9 @@ final class ReviewPDFView: PDFView {
     }
     func approve() {
         guard let q = current, let vault, let paper else { return }
-        guard confirm("Approve \(q.id)?", "Sign only the displayed source packet, not the PDF or external evidence.\n\nPacket SHA256: \(digest(q.packet))\n\nKey: \(vault.fingerprint)","Sign answer") else { return }
-        guard self.paper?.hash == paper.hash, selected == q.id else { return }
+        guard confirm("Approve \(q.id)?", "Sign only the displayed source packet, not the PDF or external evidence.\n\nPacket SHA256: \(digest(q.packet))\n\nKey: \(activeKey?.name ?? "Reviewer key")\n\(vault.fingerprint)","Sign answer") else { return }
+        guard self.paper?.hash == paper.hash, selected == q.id,
+              self.vault?.root == vault.root, self.vault?.fingerprint == vault.fingerprint else { return }
         do {
             try vault.sign(q); refresh()
             if statuses[q.id] == .verified { message = "Signature saved and verified for \(q.id)." }
@@ -116,7 +180,8 @@ final class ReviewPDFView: PDFView {
     func withdraw() {
         let id = selected, original = paper?.hash
         guard let vault, confirm("Withdraw \(id) locally?", "Move the receipt, original packet and issue report to private history. Copies elsewhere are not revoked. The issue is copied for you to share.","Withdraw & copy") else { return }
-        guard selected == id, let qhash = paper?.hash, qhash == original else { return }
+        guard selected == id, let qhash = paper?.hash, qhash == original,
+              self.vault?.root == vault.root, self.vault?.fingerprint == vault.fingerprint else { return }
         do {
             let report = "Reviewer withdrew this approval locally. Do not rely on previous copies.\n" + issue(id)
             try vault.withdraw(id,report:report)
@@ -180,7 +245,11 @@ struct DeskView: View {
                     Reader(viewer:desk.viewer).frame(minWidth:420,idealWidth:680)
                     VStack(alignment:.leading,spacing:10) {
                         Text(paperTitle).font(.headline).textSelection(.enabled)
-                        if desk.vault == nil { Text("Read-only · no active reviewer key").foregroundStyle(.secondary) }
+                        if let key = desk.activeKey, desk.vault != nil {
+                            Text("Reviewer key: \(key.name)").foregroundStyle(.secondary)
+                        } else {
+                            Text("Read-only · choose or create a key in Reviewer Keys").foregroundStyle(.secondary)
+                        }
                         Picker("Filter",selection:$desk.filter) {
                             ForEach(["All","Review","Verified","Issues"],id:\.self) { Text($0) }
                         }.labelsHidden().pickerStyle(.segmented)
@@ -252,6 +321,26 @@ struct DeskView: View {
     @StateObject private var desk = Desk()
     var body: some Scene {
         Window("ReviewDesk",id:"review") { DeskView(desk:desk) }.defaultSize(width:1150,height:840)
+            .commands {
+                CommandMenu("Reviewer Keys") {
+                    Button("Create Reviewer Key…", action:desk.createReviewerKey)
+                    Menu("Active Reviewer Key") {
+                        Button { desk.useReviewerKey(nil) } label: {
+                            if desk.activeKey == nil { Label("Read Only",systemImage:"checkmark") }
+                            else { Text("Read Only") }
+                        }
+                        if !desk.keyChoices.isEmpty { Divider() }
+                        ForEach(desk.keyChoices) { key in
+                            Button { desk.useReviewerKey(key.id) } label: {
+                                if key.id == desk.activeKey?.id { Label(key.name,systemImage:"checkmark") }
+                                else { Text(verbatim:key.name) }
+                            }
+                        }
+                    }
+                    Button("Show Active Key Fingerprint…", action:desk.showReviewerFingerprint)
+                        .disabled(desk.activeKey == nil)
+                }
+            }
     }
 }
 #endif
