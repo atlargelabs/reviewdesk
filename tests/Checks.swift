@@ -54,6 +54,29 @@ import PDFKit
         try store.withdraw(test.id,report:"Synthetic issue"); try expect(test,.withdrawn)
         let ids = try store.ids(); precondition(ids.isEmpty)
         try store.sign(test); try expect(test,.verified)
+        // A shared folder beside the PDF: same key, signature and audit, but
+        // the receipts are plain files that can be committed with the source.
+        let beside = folder.appendingPathComponent("project/receipts")
+        let open2 = try Vault(root:folder,document:"test.shared",receipts:beside)
+        var portable = test; portable.document = "test.shared"
+        let none0 = try open2.ids(); precondition(none0.isEmpty)
+        try open2.sign(portable)
+        let published = try String(contentsOf:beside.appendingPathComponent("TEST-99.pub"),encoding:.utf8)
+        precondition(published == "ssh-ed25519 \(open2.encoded)\n" && open2.otherSigner(portable.id) == nil)
+        precondition(FileManager.default.fileExists(atPath:beside.appendingPathComponent("TEST-99.sig").path))
+        let packet = try Data(contentsOf:beside.appendingPathComponent("TEST-99.packet")); precondition(packet == portable.packet)
+        let sharedStatus = try open2.status(portable.id,portable); precondition(sharedStatus == .verified)
+        let privately = try Vault(root:folder,document:"test.shared")
+        let privateStatus = try privately.status(portable.id,portable); precondition(privateStatus == .pending)
+        // Another document using the same folder doesn't inherit or list it.
+        let neighbour = try Vault(root:folder,document:"test.neighbour",receipts:beside)
+        let listed = try neighbour.ids(); precondition(listed.isEmpty)
+        var same = test; same.document = "test.neighbour"
+        let borrowed = try neighbour.status(same.id,same); precondition(borrowed == .changed)
+        do { try neighbour.sign(same); fatalError("replaced another document's receipt") } catch is ReviewError {}
+        try open2.withdraw(portable.id,report:"Synthetic issue")
+        let gone = try FileManager.default.contentsOfDirectory(atPath:beside.path); precondition(gone.isEmpty)
+        let withdrawn = try open2.status(portable.id,portable); precondition(withdrawn == .withdrawn)
         let legacy = try Vault(root:folder)
         let item = Question(id:"TEST-99",prompt:"Is this a synthetic fixture?",block:"\\ResearchQuestion{TEST-99}{Is this a synthetic fixture?}{%\nYes, only for testing.\n}% TEST-99",answered:true)
         try legacy.sign(item)
@@ -110,6 +133,32 @@ import PDFKit
         let none = try keys.active(in:list); precondition(none == nil)
         try keys.select(ReviewerKey.originalID)
         let originalAgain = try keys.active(in:list); precondition(originalAgain == original)
+        // A collaborator's receipt in a shared folder: checked with the public
+        // key saved beside it, reported with that key's fingerprint, never as
+        // this reviewer's own approval.
+        let team = folder.appendingPathComponent("team/receipts")
+        let author = try Vault(root:personal.root,document:paper.document,receipts:team)
+        let reader = try Vault(root:work.root,document:paper.document,receipts:team)
+        try author.sign(q)
+        let mine = try author.status(q.id,q); precondition(mine == .verified)
+        let theirs = try reader.status(q.id,q); precondition(theirs == .other)
+        precondition(reader.otherSigner(q.id)?.fingerprint == author.fingerprint)
+        precondition(paper.audit(q.id,.other) == .other)
+        do { try reader.sign(q); fatalError("replaced a collaborator's receipt") } catch is ReviewError {}
+        do { try reader.withdraw(q.id,report:"Synthetic"); fatalError("withdrew a collaborator's receipt") } catch is ReviewError {}
+        var edited = q; edited = Question(document:q.document,id:q.id,prompt:q.prompt,block:"Edited.",answered:true)
+        let stale = try reader.status(q.id,edited); precondition(stale == .changed)
+        // A public key that didn't make the signature proves nothing.
+        let saved = try Data(contentsOf:author.pub(q.id))
+        for forged in ["ssh-ed25519 \(reader.encoded)\n","ssh-ed25519 \(store.encoded)\n","not a key\n"] {
+            try Data(forged.utf8).write(to:author.pub(q.id))
+            let s = try reader.status(q.id,q); precondition(s == .invalid,"accepted \(forged)")
+        }
+        try FileManager.default.removeItem(at:author.pub(q.id))
+        let missing = try reader.status(q.id,q); precondition(missing == .invalid)
+        try saved.write(to:author.pub(q.id))
+        let restored = try reader.status(q.id,q); precondition(restored == .other)
+        print("Published signer keys and collaborator receipts passed.")
         print("Encrypted key creation, activation, pinned identities and isolated approvals passed.")
     }
 }

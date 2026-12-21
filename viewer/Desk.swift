@@ -21,15 +21,18 @@ final class ReviewPDFView: PDFView {
     @Published var error: String?
     @Published private(set) var keyChoices = [ReviewerKey]()
     @Published private(set) var activeKey: ReviewerKey?
+    @Published private(set) var receiptLocation = ReceiptLocation.besidePDF
     private let reviewerKeys: ReviewerKeys
+    private let receiptLocations: ReceiptLocations
     var vault: Vault?
     var stored = Set<String>()
     var questions = [String:Question]()
     var order = [String]()
     var current: Question? { questions[selected] }
     var problems: [String] { order.filter { statuses[$0]?.problem == true } }
-    init(reviewerKeys: ReviewerKeys = ReviewerKeys(root:Vault.standard)) {
+    init(reviewerKeys: ReviewerKeys = ReviewerKeys(root:Vault.standard), settings: UserDefaults = .standard) {
         self.reviewerKeys = reviewerKeys
+        receiptLocations = ReceiptLocations(defaults:settings)
         super.init()
         // Require the URL callback, not an unrelated Swift method with similar labels.
         precondition(responds(to:#selector(PDFViewDelegate.pdfViewWillClick(onLink:with:))))
@@ -52,16 +55,19 @@ final class ReviewPDFView: PDFView {
     }
     func refresh() {
         vault = nil; stored = []; activeKey = nil
+        // A withdrawn or other key's leftover receipt can drop out of the list.
+        defer { if !order.contains(selected) { selected = ""; note = "" } }
         let items = paper?.questions ?? []
         order = items.map(\.id)
         statuses = Dictionary(uniqueKeysWithValues:items.map { q in
             (q.id,paper?.audit(q.id,q.answered ? .pending : .open) ?? .open)
         })
+        receiptLocation = paper?.document.map(receiptLocations.location) ?? .privateFolder
         do {
             keyChoices = try reviewerKeys.list()
             activeKey = try reviewerKeys.active(in:keyChoices)
             guard let activeKey, let paper else { return }
-            let store = try Vault(root:activeKey.root,document:paper.document)
+            let store = try Vault(root:activeKey.root,document:paper.document,receipts:receiptLocations.folder(for:paper))
             let files = try store.ids()
             let ids = order + files.filter { questions[$0] == nil }
             var audit = [String:Status]()
@@ -78,6 +84,28 @@ final class ReviewPDFView: PDFView {
             if !order.contains(selected) { select(problems.first ?? order.first ?? "") }
         } catch { self.error = error.localizedDescription }
     }
+    func useReceipts(_ location: ReceiptLocation) {
+        guard let document = paper?.document else { return }
+        receiptLocations.set(location,for:document)
+        note = ""; message = ""; filter = "All"
+        refresh()
+        if !order.contains(selected) { select(problems.first ?? order.first ?? "") }
+    }
+    func chooseReceiptsFolder() {
+        guard paper?.document != nil else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.canCreateDirectories = true
+        panel.message = "Choose the folder for this document's receipts."
+        panel.prompt = "Use Folder"
+        if panel.runModal() == .OK, let url = panel.url { useReceipts(.folder(url)) }
+    }
+    func showReceipts() {
+        guard let folder = vault?.active, FileManager.default.fileExists(atPath:folder.path) else {
+            message = "No receipts have been saved for this document yet."
+            return
+        }
+        NSWorkspace.shared.activateFileViewerSelecting([folder])
+    }
     func createReviewerKey() {
         let fm = FileManager.default
         if reviewerKeys.root == Vault.standard, !fm.fileExists(atPath:reviewerKeys.root.path),
@@ -85,6 +113,21 @@ final class ReviewPDFView: PDFView {
             error = "An original FDL identity exists. Follow the Upgrading instructions in the ReviewDesk README before creating another key."
             return
         }
+        let (alert,name,passphrase,confirm) = Self.keyForm()
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let secret = passphrase.stringValue, repeated = confirm.stringValue
+        passphrase.stringValue = ""; confirm.stringValue = ""
+        guard secret == repeated else { error = "The passphrases don't match. No key was added."; return }
+        do {
+            let key = try reviewerKeys.create(name:name.stringValue,passphrase:secret)
+            useReviewerKey(key.id)
+            if activeKey == key { showReviewerFingerprint() }
+            else { refresh(); error = "The key was created but couldn't be activated. Choose it from the Reviewer Keys menu." }
+        } catch { self.error = error.localizedDescription }
+    }
+    // An accessory view is laid out by its frame. Stack alignment can't size
+    // these fields, so pin each width or they collapse to nothing.
+    static func keyForm() -> (alert: NSAlert, name: NSTextField, passphrase: NSSecureTextField, confirm: NSSecureTextField) {
         let alert = NSAlert()
         alert.messageText = "Create a reviewer key"
         alert.informativeText = "Choose a new, nonempty passphrase for this dedicated key. Don't use your Mac password or Git credentials."
@@ -96,22 +139,16 @@ final class ReviewPDFView: PDFView {
         passphrase.setAccessibilityLabel("New passphrase")
         confirm.setAccessibilityLabel("Repeat passphrase")
         let fields = NSStackView(views:[name,passphrase,confirm])
-        fields.orientation = .vertical; fields.alignment = .width; fields.spacing = 8
-        fields.frame = NSRect(x:0,y:0,width:320,height:82)
+        fields.orientation = .vertical; fields.alignment = .leading; fields.spacing = 8
+        for field in [name,passphrase,confirm] {
+            field.widthAnchor.constraint(equalToConstant:320).isActive = true
+        }
+        fields.setFrameSize(fields.fittingSize)
         alert.accessoryView = fields
         alert.addButton(withTitle:"Create Key"); alert.addButton(withTitle:"Cancel")
-        name.nextKeyView = passphrase; passphrase.nextKeyView = confirm
+        name.nextKeyView = passphrase; passphrase.nextKeyView = confirm; confirm.nextKeyView = name
         alert.window.initialFirstResponder = name
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        let secret = passphrase.stringValue, repeated = confirm.stringValue
-        passphrase.stringValue = ""; confirm.stringValue = ""
-        guard secret == repeated else { error = "The passphrases don't match. No key was added."; return }
-        do {
-            let key = try reviewerKeys.create(name:name.stringValue,passphrase:secret)
-            useReviewerKey(key.id)
-            if activeKey == key { showReviewerFingerprint() }
-            else { refresh(); error = "The key was created but couldn't be activated. Choose it from the Reviewer Keys menu." }
-        } catch { self.error = error.localizedDescription }
+        return (alert,name,passphrase,confirm)
     }
     func showReviewerFingerprint() {
         guard let activeKey else { return }
@@ -169,8 +206,8 @@ final class ReviewPDFView: PDFView {
     }
     func approve() {
         guard let q = current, let vault, let paper else { return }
-        guard confirm("Approve \(q.id)?", "Sign only the displayed source packet, not the PDF or external evidence.\n\nPacket SHA256: \(digest(q.packet))\n\nKey: \(activeKey?.name ?? "Reviewer key")\n\(vault.fingerprint)","Sign answer") else { return }
-        guard self.paper?.hash == paper.hash, selected == q.id,
+        guard confirm("Approve \(q.id)?", "Sign only the displayed source packet, not the PDF or external evidence.\n\nPacket SHA256: \(digest(q.packet))\n\nReceipt folder: \(vault.active.path)\n\nKey: \(activeKey?.name ?? "Reviewer key")\n\(vault.fingerprint)","Sign answer") else { return }
+        guard self.paper?.hash == paper.hash, selected == q.id, self.vault?.active == vault.active,
               self.vault?.root == vault.root, self.vault?.fingerprint == vault.fingerprint else { return }
         do {
             try vault.sign(q); refresh()
@@ -180,7 +217,7 @@ final class ReviewPDFView: PDFView {
     func withdraw() {
         let id = selected, original = paper?.hash
         guard let vault, confirm("Withdraw \(id) locally?", "Move the receipt, original packet and issue report to private history. Copies elsewhere are not revoked. The issue is copied for you to share.","Withdraw & copy") else { return }
-        guard selected == id, let qhash = paper?.hash, qhash == original,
+        guard selected == id, let qhash = paper?.hash, qhash == original, self.vault?.active == vault.active,
               self.vault?.root == vault.root, self.vault?.fingerprint == vault.fingerprint else { return }
         do {
             let report = "Reviewer withdrew this approval locally. Do not rely on previous copies.\n" + issue(id)
@@ -247,6 +284,10 @@ struct DeskView: View {
                         Text(paperTitle).font(.headline).textSelection(.enabled)
                         if let key = desk.activeKey, desk.vault != nil {
                             Text("Reviewer key: \(key.name)").foregroundStyle(.secondary)
+                            if let folder = desk.vault?.active {
+                                Text("Receipts: \((folder.path as NSString).abbreviatingWithTildeInPath)")
+                                    .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                            }
                         } else {
                             Text("Read-only · choose or create a key in Reviewer Keys").foregroundStyle(.secondary)
                         }
@@ -287,6 +328,10 @@ struct DeskView: View {
         if state == .changed { Text("A valid receipt matches an older packet, not this one.") }
         if state == .invalid { Text("Missing, invalid or mismatched receipt. Check your key and the original report.") }
         if state == .claim { Text("The printed badge does not match the local evidence or could not be read. Compare the PDF with the source before proceeding.") }
+        if state == .other {
+            Text("A valid signature for this exact packet by another key:\n\(desk.vault?.otherSigner(id)?.fingerprint ?? "unknown")\nThat key was read from the receipts folder and is not authenticated. Compare the fingerprint with the reviewer's own record before relying on it.")
+                .textSelection(.enabled)
+        }
         if state == .removed { Text("A local receipt has no corresponding ID in this PDF.") }
         Text(q?.answered == true ? "Exact text for signature · compare to the PDF" : "No signable answer in this PDF").font(.headline)
         ScrollView {
@@ -308,11 +353,49 @@ struct DeskView: View {
         TextField("What looks wrong? (optional)",text:$desk.note,axis:.vertical).lineLimit(1...4)
         HStack {
             Button("Copy issue") { desk.copy([id]) }
-            if desk.stored.contains(id) {
+            // Only the signer withdraws an approval; don't archive a collaborator's.
+            if desk.stored.contains(id), state != .other {
                 Button("Withdraw & copy…") { desk.withdraw() }
             }
         }
         Text("Local only. A valid signature can still be a mistake. Copy an issue or withdraw it here.").font(.caption).foregroundStyle(.secondary)
+    }
+}
+
+// Toggles give native menu checkmarks. An SF Symbol in a menu item's label
+// isn't drawn, which left the active key unmarked.
+struct ReviewerKeyCommands: View {
+    @ObservedObject var desk: Desk
+    var body: some View {
+        Button("Create Reviewer Key…") { desk.createReviewerKey() }
+        Menu("Active Reviewer Key") {
+            Toggle("Read Only",isOn:Binding(get:{ desk.activeKey == nil },set:{ _ in desk.useReviewerKey(nil) }))
+            if !desk.keyChoices.isEmpty { Divider() }
+            ForEach(desk.keyChoices) { key in
+                Toggle(isOn:Binding(get:{ key.id == desk.activeKey?.id },set:{ _ in desk.useReviewerKey(key.id) })) {
+                    Text(verbatim:key.name)
+                }
+            }
+        }
+        Button("Show Active Key Fingerprint…") { desk.showReviewerFingerprint() }
+            .disabled(desk.activeKey == nil)
+    }
+}
+
+struct ReceiptCommands: View {
+    @ObservedObject var desk: Desk
+    var custom: URL? { if case .folder(let url) = desk.receiptLocation { return url } else { return nil } }
+    var body: some View {
+        Group {
+            Toggle("Next to the PDF",isOn:Binding(get:{ desk.receiptLocation == .besidePDF },set:{ _ in desk.useReceipts(.besidePDF) }))
+            Toggle("Private Key Folder",isOn:Binding(get:{ desk.receiptLocation == .privateFolder },set:{ _ in desk.useReceipts(.privateFolder) }))
+            if let custom {
+                Toggle(isOn:Binding(get:{ true },set:{ _ in })) { Text(verbatim:custom.lastPathComponent) }
+            }
+            Button("Choose Folder…") { desk.chooseReceiptsFolder() }
+        }.disabled(desk.paper?.document == nil)
+        Divider()
+        Button("Show Receipts in Finder") { desk.showReceipts() }.disabled(desk.vault == nil)
     }
 }
 
@@ -322,24 +405,8 @@ struct DeskView: View {
     var body: some Scene {
         Window("ReviewDesk",id:"review") { DeskView(desk:desk) }.defaultSize(width:1150,height:840)
             .commands {
-                CommandMenu("Reviewer Keys") {
-                    Button("Create Reviewer Key…", action:desk.createReviewerKey)
-                    Menu("Active Reviewer Key") {
-                        Button { desk.useReviewerKey(nil) } label: {
-                            if desk.activeKey == nil { Label("Read Only",systemImage:"checkmark") }
-                            else { Text("Read Only") }
-                        }
-                        if !desk.keyChoices.isEmpty { Divider() }
-                        ForEach(desk.keyChoices) { key in
-                            Button { desk.useReviewerKey(key.id) } label: {
-                                if key.id == desk.activeKey?.id { Label(key.name,systemImage:"checkmark") }
-                                else { Text(verbatim:key.name) }
-                            }
-                        }
-                    }
-                    Button("Show Active Key Fingerprint…", action:desk.showReviewerFingerprint)
-                        .disabled(desk.activeKey == nil)
-                }
+                CommandMenu("Reviewer Keys") { ReviewerKeyCommands(desk:desk) }
+                CommandMenu("Receipts") { ReceiptCommands(desk:desk) }
             }
     }
 }

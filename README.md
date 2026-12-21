@@ -26,6 +26,12 @@ Open ReviewDesk and use **⌘O**, or use Finder → **Open With → ReviewDesk**
 - Choose **Reviewer Keys → Active Reviewer Key** to switch keys or select **Read Only**. Your selection persists across launches. Each key has its own approvals; switch back to see or withdraw approvals made with another key you own.
 - Use **Reviewer Keys → Show Active Key Fingerprint…** to record the public fingerprint separately. Back up the entire private `~/.reviewdesk/` folder securely.
 
+### Choose where receipts are saved
+
+Each approval is a set of receipt files: `ID.sig`, `ID.packet` and, in a shared folder, the signer's public key `ID.pub`. By default ReviewDesk saves them in a `receipts` folder next to the PDF, so they can be committed with the document's source. Use the **Receipts** menu to keep a document's receipts in the private key folder instead, or to choose another folder. The choice is remembered per document ID. Receipts contain the approved question and answer text and a signature, never your private key or passphrase. Legacy FDL reports always use the private key folder.
+
+A receipt signed with your active key shows as **Verified**. One signed by a collaborator shows as **Signed by another key** with that key's fingerprint, checked against the `ID.pub` saved beside it. That file comes from the shared folder, so anyone who can write there could have put it there: compare the fingerprint with the one the reviewer gave you directly before relying on it. A receipt whose signature matches neither key is **Invalid**. Each question has room for one receipt, and you need an active key of your own to check any of them.
+
 To sign, select an answered item awaiting review and choose **Review & sign…**. Compare the typeset answer with the exact approval packet, check the ID and key fingerprint, and unlock the dedicated key. The answer is then marked **Verified** for that key. Unanswered items can't be signed. Nothing is written into the PDF. This is not a PDF certificate signature. The [practice PDF](examples/quickstart.pdf) is available separately if you want to try this first.
 
 ### Check an updated document
@@ -34,7 +40,7 @@ Open the new PDF. ReviewDesk checks your active receipts for that document. **Au
 
 ### Upgrading
 
-Quit ReviewDesk and rerun the installer from a trusted revision. It replaces the app bundle but leaves the private folder alone. An existing ReviewDesk identity appears as **Original reviewer key** and is active by default unless you've explicitly selected another key or **Read Only**.
+Quit ReviewDesk and rerun the installer from a trusted revision. It replaces the app bundle but leaves the private folder alone. Approvals made before receipts moved next to the PDF remain in the private key folder: choose **Receipts → Private Key Folder** for that document to see them. An existing ReviewDesk identity appears as **Original reviewer key** and is active by default unless you've explicitly selected another key or **Read Only**.
 
 If upgrading from the original FDL prototype, back up `~/.fdl-review/` first. With both apps closed and **only if `~/.reviewdesk/` does not exist**, rename the original private folder to `~/.reviewdesk/` on your private Mac before creating any new keys. ReviewDesk uses that same dedicated key and preserves FDL receipt paths within it. Verify the independent fingerprint. Do not merge different identities or commit either folder.
 
@@ -51,6 +57,14 @@ Copy [reviewdesk.sty](latex/reviewdesk.sty) next to your `.tex` file. Use a perm
 \ResearchQuestion{API-02}{Which failures are retried?}{}
 \end{document}
 ```
+
+To print approvals, name the receipts folder relative to the directory you compile in:
+
+```tex
+\usepackage[receipts=receipts]{reviewdesk}
+```
+
+`\ReviewReceipts{receipts}` after loading the package does the same. An answered question whose saved `ID.packet` matches its current document ID, question ID, question and answer, and which has an `ID.sig` beside it, gets a **VERIFIED** badge instead of **REVIEW**. Edit the answer and the badge reverts on the next build. The log records each result. TeX compares text; it **cannot check the signature**, so a printed badge is a claim, not proof. ReviewDesk verifies the signature when the PDF is opened and flags a **VERIFIED** badge it can't back with a valid receipt.
 
 - Document IDs: 1–63 lowercase ASCII letters, digits, dots or hyphens, starting with a letter or digit. Keep the same ID across revisions; use a different one for a different document.
 - Question IDs: uppercase letters, a hyphen and at least two digits, at most 63 characters. Do not reuse retired IDs. Use ordinary body text, not nested questions, captions, repeated headers, verbatim or moving arguments.

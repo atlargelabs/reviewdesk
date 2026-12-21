@@ -65,6 +65,7 @@ struct Question: Decodable, Identifiable {
 }
 
 struct Paper {
+    let url: URL
     let pdf: PDFDocument
     let document: String?
     let linkPrefix: String
@@ -78,7 +79,7 @@ struct Paper {
     func audit(_ id: String, _ state: Status) -> Status {
         guard !state.problem, let label = badges[id] else { return state }
         switch label {
-        case "VERIFIED "+id: return state == .verified ? state : .claim
+        case "VERIFIED "+id: return state == .verified || state == .other ? state : .claim
         case "OPEN "+id: return state == .open || state == .withdrawn ? state : .claim
         case "REVIEW "+id: return state == .open ? .claim : state
         default: return .claim
@@ -86,6 +87,7 @@ struct Paper {
     }
     init(_ url: URL) throws {
         guard url.isFileURL else { throw ReviewError("Choose a local PDF.") }
+        self.url = url.standardizedFileURL
         let bytes = try Data(contentsOf: url)
         guard let doc = PDFDocument(data: bytes), let info = doc.documentRef?.info else {
             throw ReviewError("Cannot read this PDF.")
@@ -181,9 +183,45 @@ struct Paper {
     }
 }
 
+// Where a document's active receipts live. Signing keys, withdrawal markers
+// and history always stay in the private key folder.
+enum ReceiptLocation: Equatable {
+    case besidePDF, privateFolder, folder(URL)
+}
+
+// A per-document preference, never taken from the PDF itself.
+struct ReceiptLocations {
+    let defaults: UserDefaults
+    private static let key = "ReceiptFolders"
+    func location(for document: String) -> ReceiptLocation {
+        guard let value = (defaults.dictionary(forKey:Self.key) as? [String:String])?[document] else { return .besidePDF }
+        return value.hasPrefix("/") ? .folder(URL(fileURLWithPath:value,isDirectory:true)) : .privateFolder
+    }
+    func set(_ location: ReceiptLocation, for document: String) {
+        var all = defaults.dictionary(forKey:Self.key) as? [String:String] ?? [:]
+        switch location {
+        case .besidePDF: all[document] = nil
+        case .privateFolder: all[document] = "private"
+        case .folder(let url): all[document] = url.standardizedFileURL.path
+        }
+        defaults.set(all,forKey:Self.key)
+    }
+    // nil keeps receipts in the active key's private folder.
+    func folder(for paper: Paper) -> URL? {
+        guard let document = paper.document else { return nil }
+        switch location(for:document) {
+        case .besidePDF: return paper.url.deletingLastPathComponent().appendingPathComponent("receipts",isDirectory:true)
+        case .privateFolder: return nil
+        case .folder(let url): return url
+        }
+    }
+}
+
 enum Status: String {
     case open = "Open", pending = "Review", verified = "Verified", changed = "Changed"
     case invalid = "Invalid", removed = "Removed", withdrawn = "Withdrawn", claim = "Check badge"
+    // A valid signature by the key saved beside a shared receipt, not the active one.
+    case other = "Signed by another key"
     var problem: Bool { self == .invalid || self == .removed || self == .changed || self == .claim }
 }
 
@@ -215,25 +253,34 @@ struct Vault {
     let document: String?
     let storage: URL
     let fingerprint: String
+    let encoded: String
     let allowed: Data
     let fm = FileManager.default
     var identity: String { document == nil ? "fdl-reviewer" : "reviewdesk-reviewer" }
     var namespace: String { document == nil ? "fdl-tnn-answer-v1" : "reviewdesk-answer-v1" }
     static let standard = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".reviewdesk")
-    var active: URL { storage.appendingPathComponent("receipts") }
+    // Active receipts. May be a shared folder, e.g. one committed beside the
+    // document's source. Nothing in it is trusted without a valid signature.
+    let active: URL
+    let shared: Bool
     var history: URL { storage.appendingPathComponent("history") }
     func sig(_ id: String) -> URL { active.appendingPathComponent(id+".sig") }
     func snapshot(_ id: String) -> URL { active.appendingPathComponent(id+".packet") }
+    func pub(_ id: String) -> URL { active.appendingPathComponent(id+".pub") }
     func flag(_ id: String) -> URL { storage.appendingPathComponent(id+".withdrawn") }
-    init(root: URL, document:String? = nil) throws {
+    init(root: URL, document:String? = nil, receipts: URL? = nil) throws {
         self.root = root
         self.document = document
         if let document {
             guard Question.validDocument(document) else { throw ReviewError("Invalid document scope.") }
             storage = root.appendingPathComponent("documents").appendingPathComponent(document)
         } else { storage = root }
+        // Legacy FDL receipts keep their original path.
+        shared = document != nil && receipts != nil
+        active = shared ? receipts!.standardizedFileURL : storage.appendingPathComponent("receipts")
         let publicKey = try Self.readPublicKey(root)
         fingerprint = publicKey.fingerprint
+        encoded = publicKey.encoded
         let pin = try String(contentsOf: root.appendingPathComponent("fingerprint"), encoding:.utf8)
             .trimmingCharacters(in:.whitespacesAndNewlines)
         guard fingerprint == pin else { throw ReviewError("Reviewer key changed. Check your independent fingerprint record.") }
@@ -241,8 +288,10 @@ struct Vault {
         allowed = Data("\(signer) ssh-ed25519 \(publicKey.encoded)\n".utf8)
     }
     static func readPublicKey(_ root: URL) throws -> (encoded: String, fingerprint: String) {
-        let fields = try String(contentsOf:root.appendingPathComponent("reviewer.pub"),encoding:.utf8)
-            .split(whereSeparator: { $0.isWhitespace })
+        try parsePublicKey(String(contentsOf:root.appendingPathComponent("reviewer.pub"),encoding:.utf8))
+    }
+    static func parsePublicKey(_ text: String) throws -> (encoded: String, fingerprint: String) {
+        let fields = text.split(whereSeparator: { $0.isWhitespace })
         guard fields.count >= 2, fields[0] == "ssh-ed25519", let raw = Data(base64Encoded:String(fields[1])) else {
             throw ReviewError("Expected a dedicated Ed25519 review key.")
         }
@@ -253,9 +302,10 @@ struct Vault {
         if !fm.fileExists(atPath:active.path) {
             // A document without any decisions has no folder yet. Do not skip
             // an existing folder whose receipt entries cannot be enumerated.
-            if !fm.fileExists(atPath:storage.path) { return [] }
-            let existing = try fm.contentsOfDirectory(atPath:storage.path)
-            if !existing.contains("receipts") { return [] }
+            let parent = active.deletingLastPathComponent()
+            if !fm.fileExists(atPath:parent.path) { return [] }
+            let existing = try fm.contentsOfDirectory(atPath:parent.path)
+            if !existing.contains(active.lastPathComponent) { return [] }
         }
         var all = Set<String>()
         for file in try fm.contentsOfDirectory(at:active, includingPropertiesForKeys:nil)
@@ -264,15 +314,31 @@ struct Vault {
             guard Question.validID(id) else { throw ReviewError("Unexpected receipt filename. Check the receipts folder.") }
             all.insert(id)
         }
-        return all.sorted()
+        return all.filter { !foreign($0) }.sorted()
     }
-    private func matches(_ packet: Data, signature: URL) throws -> Bool {
+    // A shared folder, such as Downloads/receipts, can hold another document's
+    // receipts. Don't report those as removed from this one.
+    private func foreign(_ id: String) -> Bool {
+        guard shared, let document, let text = try? String(contentsOf:snapshot(id),encoding:.utf8) else { return false }
+        let lines = text.split(separator:"\n",maxSplits:2,omittingEmptySubsequences:false)
+        return lines.count == 3 && lines[0] == "ReviewDesk / answer approval v1"
+            && lines[1].hasPrefix("Document: ") && lines[1] != "Document: " + document
+    }
+    // The signer's public key saved beside a shared receipt, when it isn't the
+    // active identity's. It comes from the shared folder, so it identifies a
+    // signer without authenticating one: compare its fingerprint independently.
+    func otherSigner(_ id: String) -> (allowed: Data, fingerprint: String)? {
+        guard shared, let text = try? String(contentsOf:pub(id),encoding:.utf8),
+              let key = try? Self.parsePublicKey(text), key.fingerprint != fingerprint else { return nil }
+        return (Data("\(identity) ssh-ed25519 \(key.encoded)\n".utf8), key.fingerprint)
+    }
+    private func matches(_ packet: Data, signature: URL, allowed other: Data? = nil) throws -> Bool {
         let path = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try fm.createDirectory(at:path, withIntermediateDirectories:false, attributes:[.posixPermissions:0o700])
         defer { try? fm.removeItem(at:path) }
         let key = path.appendingPathComponent("allowed_signers")
         let text = path.appendingPathComponent("packet")
-        try allowed.write(to:key); try packet.write(to:text)
+        try (other ?? allowed).write(to:key); try packet.write(to:text)
         let input = try FileHandle(forReadingFrom:text)
         defer { try? input.close() }
         return try ReviewSSH.run(["-Y","verify","-f",key.path,"-I",identity,"-n",namespace,
@@ -291,10 +357,14 @@ struct Vault {
         if fm.fileExists(atPath:old.path) {
             let previous = try Data(contentsOf:old)
             if previous != q.packet {
-                return try matches(previous, signature:receipt) ? .changed : .invalid
+                if try matches(previous, signature:receipt) { return .changed }
+                if let other = otherSigner(id), try matches(previous, signature:receipt, allowed:other.allowed) { return .changed }
+                return .invalid
             }
         }
-        if q.answered, try matches(q.packet, signature:receipt) { return .verified }
+        guard q.answered else { return .invalid }
+        if try matches(q.packet, signature:receipt) { return .verified }
+        if let other = otherSigner(id), try matches(q.packet, signature:receipt, allowed:other.allowed) { return .other }
         return .invalid
     }
     // The caller must first display this exact, immutable packet and confirm.
@@ -316,18 +386,23 @@ struct Vault {
               try matches(q.packet,signature:signed) else {
             throw ReviewError("Signing cancelled or verification failed. No approval saved.")
         }
-        try fm.createDirectory(at:active,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+        try fm.createDirectory(at:active,withIntermediateDirectories:true,
+                               attributes:shared ? nil : [.posixPermissions:0o700])
+        // Publish the signer's public key with a shared receipt, without the
+        // key file's comment, so collaborators can check who signed it.
+        if shared { try Data("ssh-ed25519 \(encoded)\n".utf8).write(to:pub(q.id),options:.atomic) }
         try fm.moveItem(at:path,to:snapshot(q.id))
         try fm.moveItem(at:signed,to:sig(q.id))
         if fm.fileExists(atPath:flag(q.id).path) { try fm.removeItem(at:flag(q.id)) }
     }
     func withdraw(_ id:String, report:String) throws {
         guard Question.validID(id), try ids().contains(id) else { throw ReviewError("No active record.") }
+        guard otherSigner(id) == nil else { throw ReviewError("This receipt was saved with another key. Only its signer can withdraw it.") }
         let folder = history.appendingPathComponent(id+"-"+UUID().uuidString)
         try fm.createDirectory(at:folder, withIntermediateDirectories:true, attributes:[.posixPermissions:0o700])
         try Data(report.utf8).write(to:folder.appendingPathComponent("issue.txt"))
         try Data(folder.lastPathComponent.utf8).write(to:flag(id),options:.atomic)
-        for path in [sig(id),snapshot(id)] where fm.fileExists(atPath:path.path) {
+        for path in [sig(id),snapshot(id),pub(id)] where fm.fileExists(atPath:path.path) {
             try fm.moveItem(at:path,to:folder.appendingPathComponent(path.lastPathComponent))
         }
     }

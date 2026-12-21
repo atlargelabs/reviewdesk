@@ -1,7 +1,7 @@
 %% ReviewDesk: clickable decisions in a self-contained PDF.
 %% No shell escape, Python, external file or private key at typesetting time.
 \NeedsTeXFormat{LaTeX2e}[2020-10-01]
-\ProvidesPackage{reviewdesk}[2026/12/21 v0.2 ReviewDesk approval packets]
+\ProvidesPackage{reviewdesk}[2026/12/21 v0.3 ReviewDesk approval packets]
 \RequirePackage{iftex}
 \RequirePackage{xcolor}
 \RequirePackage{hyperref}
@@ -15,6 +15,14 @@
 \str_new:N \l_rd_text_str
 \str_new:N \l_rd_hex_str
 \int_new:N \l_rd_size_int
+\str_new:N \g_rd_receipts_str
+\str_new:N \l_rd_prompt_str
+\int_new:N \l_rd_prompt_int
+\str_new:N \l_rd_line_str
+\str_new:N \l_rd_want_str
+\str_new:N \l_rd_path_str
+\bool_new:N \l_rd_match_bool
+\ior_new:N \g_rd_receipt_ior
 \msg_new:nnn {reviewdesk}{invalid}{ReviewDesk:~#1}
 \cs_new_protected:Npn \rd_fail:n #1 { \msg_fatal:nnn {reviewdesk}{invalid}{#1} }
 % All PDF keys are internal indices; inserted values are restricted ASCII or hex.
@@ -28,6 +36,14 @@
   \rd_fail:n {Use~a~supported~PDF~engine.}
 \fi\fi\fi
 \cs_generate_variant:Nn \rd_info:n {x}
+% Optional: \usepackage[receipts=receipts]{reviewdesk} or \ReviewReceipts{receipts}
+% names a folder of ID.packet and ID.sig files saved by the viewer.
+\keys_define:nn {reviewdesk}{
+  receipts .code:n = \str_gset:Nn \g_rd_receipts_str {#1},
+  receipts .value_required:n = true
+}
+\cs_if_exist:NT \ProcessKeyOptions {\ProcessKeyOptions[reviewdesk]}
+\NewDocumentCommand{\ReviewReceipts}{m}{\str_gset:Nn \g_rd_receipts_str {#1}}
 \NewDocumentCommand{\ReviewDocument}{m}{
   \str_if_empty:NF \g_rd_document_str {\rd_fail:n{Set~the~document~ID~only~once.}}
   \regex_match:nnF {\A[a-z0-9][a-z0-9.\-]{0,62}\Z} {#1}
@@ -51,6 +67,47 @@
     \rd_info:x {/#1x##1~(\str_range:Nnn \l_rd_hex_str {##1}{##1+7999})}
   }
 }
+% TeX reads lines without their trailing spaces. The byte counts in the
+% packet's own header lines still pin the exact length of each field.
+\cs_new_protected:Npn \rd_trim:N #1 {\regex_replace_once:nnN {\ +\Z}{} #1}
+\cs_new_protected:Npn \rd_expect:n #1 {
+  \bool_if:NT \l_rd_match_bool {
+    \ior_if_eof:NTF \g_rd_receipt_ior {\bool_set_false:N \l_rd_match_bool}{
+      \ior_str_get:NN \g_rd_receipt_ior \l_rd_line_str
+      \str_set:Nx \l_rd_want_str {#1}
+      \rd_trim:N \l_rd_line_str
+      \rd_trim:N \l_rd_want_str
+      \str_if_eq:NNF \l_rd_line_str \l_rd_want_str {\bool_set_false:N \l_rd_match_bool}
+    }
+  }
+}
+% Compare the saved packet with the one this source produces now. TeX cannot
+% check the signature itself: the badge is a claim that the viewer audits.
+\cs_new_protected:Npn \rd_check:n #1 {
+  \bool_set_false:N \l_rd_match_bool
+  \str_if_empty:NF \g_rd_receipts_str {
+    \str_set:Nx \l_rd_path_str {\g_rd_receipts_str/#1.sig}
+    \exp_args:NV \file_if_exist:nT \l_rd_path_str {
+      \str_set:Nx \l_rd_path_str {\g_rd_receipts_str/#1.packet}
+      \exp_args:NNV \ior_open:NnT \g_rd_receipt_ior \l_rd_path_str {
+        \bool_set_true:N \l_rd_match_bool
+        \rd_expect:n {ReviewDesk~/~answer~approval~v1}
+        \rd_expect:n {Document:~\g_rd_document_str}
+        \rd_expect:n {ID:~#1}
+        \rd_expect:n {Question~(\int_use:N \l_rd_prompt_int \c_space_tl UTF-8~bytes):}
+        \rd_expect:n {\l_rd_prompt_str}
+        \rd_expect:n {}
+        \rd_expect:n {I~approve~the~answer~(\int_eval:n {\l_rd_size_int/2}~UTF-8~bytes):}
+        \rd_expect:n {\l_rd_text_str}
+        \ior_str_map_inline:Nn \g_rd_receipt_ior {
+          \str_if_empty:nF {##1} {\bool_set_false:N \l_rd_match_bool}
+        }
+        \ior_close:N \g_rd_receipt_ior
+      }
+    }
+    \iow_log:x {ReviewDesk:~#1~\bool_if:NTF \l_rd_match_bool {has~a~matching}{has~no~matching}~receipt.}
+  }
+}
 \cs_new_protected:Npn \rd_badge:nnnn #1#2#3#4 {
   \href{https://github.com/atlargelabs/reviewdesk/blob/main/README.md\#review-#2}{
     \colorbox{#3}{\color{#4}\footnotesize\sffamily\bfseries #1\quad #2}}
@@ -67,12 +124,17 @@
   \int_compare:nNnT {\seq_count:N\g_rd_seen_seq} = {1}{\rd_info:x {/ReviewDeskV1~(\g_rd_document_str)}}
   \rd_info:x {/RD\seq_count:N\g_rd_seen_seq ID~(#1)}
   \rd_field:nn {RD\seq_count:N\g_rd_seen_seq Q}{#2}
+  \str_set_eq:NN \l_rd_prompt_str \l_rd_text_str
+  \int_set:Nn \l_rd_prompt_int {\l_rd_size_int/2}
   \tl_if_blank:nTF {#3}{
     \rd_field:nn {RD\seq_count:N\g_rd_seen_seq A}{}
     \rd_badge:nnnn{OPEN}{#1}{rdMint}{rdGreen}
   }{
     \rd_field:nn {RD\seq_count:N\g_rd_seen_seq A}{#3}
-    \rd_badge:nnnn{REVIEW}{#1}{rdCream}{rdAmber}
+    \rd_check:n {#1}
+    \bool_if:NTF \l_rd_match_bool
+      {\rd_badge:nnnn{VERIFIED}{#1}{rdGreen}{white}}
+      {\rd_badge:nnnn{REVIEW}{#1}{rdCream}{rdAmber}}
   }
   \quad\textbf{#2}\par\nobreak
   \tl_if_blank:nF {#3}{\smallskip\noindent #3\par}
