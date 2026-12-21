@@ -1,0 +1,39 @@
+# What a ReviewDesk approval means
+
+## Packet v1
+
+For `\ReviewDocument{test.review}` and `\ResearchQuestion{TEST-99}{Test only?}{Yes.}` the signed bytes are the following UTF-8 text with LF line endings, including exactly one final LF:
+
+```text
+ReviewDesk / answer approval v1
+Document: test.review
+ID: TEST-99
+Question (10 UTF-8 bytes):
+Test only?
+
+I approve the answer (4 UTF-8 bytes):
+Yes.
+```
+
+Sizes count the UTF-8 **bytes of the field alone**. The package serializes TeX's unexpanded, detokenized arguments, not a file byte range or the typeset page. For example `\times60` becomes `\times 60`. An empty answer isn't signable. Moving a block or changing unrelated prose does not affect a packet; changing either field or ID does. Reverting to an identical packet restores a still-active approval.
+
+The app uses an encrypted, reviewer-owned Ed25519 key and OpenSSH `-Y sign`/`-Y verify`, namespace `reviewdesk-answer-v1`, local allowed-signers identity `reviewdesk-reviewer`. It verifies a new signature before saving it. To check independently, use your own trusted `allowed_signers` containing `reviewdesk-reviewer ssh-ed25519 …` and verify the packet you independently expected, not just an accompanying file:
+
+```sh
+ssh-keygen -Y verify -f allowed_signers -I reviewdesk-reviewer \
+  -n reviewdesk-answer-v1 -s TEST-99.sig < expected.packet
+```
+
+For legacy `FDLReviewV1` PDFs only, the viewer reconstructs the [original FDL packet](https://github.com/atlargelabs/fdl/blob/main/fdl/reporting/review.py), namespace `fdl-tnn-answer-v1`, identity `fdl-reviewer`. The standalone package never writes that format.
+
+## Transport
+
+`reviewdesk.sty` writes PDF Info strings. `ReviewDeskV1` is the document slug. For each one-based index `i`, `RD{i}ID` gives the corresponding stable question ID. `RD{i}Q` and `RD{i}A` give the **hex character counts** of prompt and answer. Their chunks use the field name followed by `x` and a one-based start offset (1, 8001, ...). Each holds up to 8,000 uppercase hex characters encoding UTF-8. Zero length has no chunks. Limits: 2,048 questions, 64,000 bytes per field, 4 MB total field bytes in the viewer. Each question must have one matching clickable link, `https://github.com/atlargelabs/reviewdesk/blob/main/README.md#review-ID`. ReviewDesk intercepts it locally.
+
+## Trust and storage
+
+The PDF carries no signing authority. Printed badge recognition is a best-effort text check, not authentication of graphics. The reviewer must compare the packet, document ID, context and rendered claim. Treat a PDF that misrepresents the source as suspicious. A document author can reuse an ID; the slug is not proof of authorship. Open documents from trusted sources only. The viewer is not a sandbox.
+
+Private state is under `~/.reviewdesk/`. Protect the whole directory, especially `reviewer` (private key). `reviewer.pub` and the `fingerprint` pin are checked locally. Keep the independently verified fingerprint and backups elsewhere; a compromised account can replace both files, modify the viewer or delete history. The installer never syncs or imports a key automatically. Never share the private file or enter your passphrase outside the expected confirmation flow.
+
+For each slug, `documents/<slug>/receipts/` contains `ID.sig` and `ID.packet`. Legacy FDL uses `receipts/` directly under the private root. Identical IDs in distinct publications have separate storage and distinct packet bytes. On a mismatch the viewer checks the old packet to distinguish a changed answer from an invalid record. A missing ID is reported as removed. Withdrawal moves the receipt and packet to `history/` with an issue summary and leaves a local marker. This is not a revocation service, audit timestamp or proof of completeness. **Copy issue** uses the system clipboard and may include your note; review it before sharing.

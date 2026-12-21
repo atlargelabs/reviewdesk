@@ -1,0 +1,18 @@
+#!/bin/bash
+set -euo pipefail
+# Exercise the commit being pushed rather than unrelated working-tree files.
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+while read -r ref commit remote_ref remote_commit; do
+    [[ "$ref" == refs/heads/* && "$commit" != 0000000000000000000000000000000000000000 ]] || continue
+    mkdir -p "$tmp/$commit"
+    git archive "$commit" | tar -x -C "$tmp/$commit"
+    (
+        cd "$tmp/$commit"
+        if [[ $(uname -s) == Darwin ]]; then bash scripts/check.sh; fi
+        if command -v "${ENGINE:-tectonic}" >/dev/null && command -v pdfinfo >/dev/null; then
+            python3 tests/latex.py
+        else
+            echo 'TeX or Poppler missing; leaving package tests to CI.'
+        fi
+    )
+done

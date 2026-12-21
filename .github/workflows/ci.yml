@@ -1,0 +1,42 @@
+name: ReviewDesk checks
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: reviewdesk-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  viewer:
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Compile app, exercise PDFKit and test disposable approvals
+        run: bash scripts/check.sh
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [pdflatex, xelatex, lualatex]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: TeX Live and Poppler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends texlive-latex-recommended texlive-xetex texlive-luatex tex-gyre fonts-texgyre-math poppler-utils
+      - name: Check shell scripts and package interoperability
+        env:
+          ENGINE: ${{ matrix.engine }}
+        run: |
+          for file in .githooks/* scripts/*.sh Install.command; do bash -n "$file"; done
+          python3 tests/latex.py

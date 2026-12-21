@@ -1,0 +1,41 @@
+\documentclass[11pt]{article}
+\usepackage[margin=28mm]{geometry}
+\usepackage{iftex}
+\ifPDFTeX\else
+  \usepackage{fontspec,unicode-math}
+  \setmainfont{texgyrepagella-regular.otf}[BoldFont=texgyrepagella-bold.otf]
+  \setsansfont{texgyreheros-regular.otf}[BoldFont=texgyreheros-bold.otf]
+  \setmathfont{texgyrepagella-math.otf}
+\fi
+\usepackage{reviewdesk}
+\ReviewDocument{org.atlargelabs.reviewdesk-demo}
+\hypersetup{pdftitle={ReviewDesk / Practice review},colorlinks,urlcolor=rdGreen}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{7pt}
+\begin{document}
+{\sffamily\bfseries\color{rdGreen} REVIEWDESK\quad /\quad PRACTICE DOCUMENT\par}
+{\color{rdGreen}\rule{\linewidth}{1pt}\par}
+{\LARGE\sffamily\bfseries Try your first review\par}
+Open this PDF in ReviewDesk on your Mac. Select the colored badge next
+to a question. Check that the source in the review pane agrees with the
+printed claim. This sample is separate from your real project.
+
+\section*{1. Check an answer}
+\ResearchQuestion{DEMO-01}{How many minutes are in two hours?}{Two hours contain $2\times60=120$ minutes.}
+
+If you agree, choose \textbf{Review \& sign}, confirm the ID and enter your
+review passphrase. Reopen this file: the app remembers your decision even
+though the PDF hasn't changed.
+
+\section*{2. Report a problem}
+\ResearchQuestion{DEMO-02}{Is this deliberately incorrect answer ready?}{The sum of two and two is five.}
+
+Try \textbf{Copy issue} instead of signing. Your note stays local until you
+paste it somewhere. Use \textbf{Withdraw \& copy} to undo an accidental approval.
+
+\section*{3. Leave a question open}
+\ResearchQuestion{DEMO-03}{What should the next example test?}{}
+
+Empty answers cannot be signed. If your viewer opens a web page when you
+click a badge, use \textbf{Open With} and choose ReviewDesk instead.
+\end{document}

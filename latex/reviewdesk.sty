@@ -1,0 +1,82 @@
+%% ReviewDesk: clickable decisions in a self-contained PDF.
+%% No shell escape, Python, external file or private key at typesetting time.
+\NeedsTeXFormat{LaTeX2e}[2020-10-01]
+\ProvidesPackage{reviewdesk}[2026/12/21 v0.2 ReviewDesk approval packets]
+\RequirePackage{iftex}
+\RequirePackage{xcolor}
+\RequirePackage{hyperref}
+\definecolor{rdGreen}{HTML}{085A53}
+\definecolor{rdAmber}{HTML}{87390B}
+\definecolor{rdMint}{HTML}{DDF2ED}
+\definecolor{rdCream}{HTML}{FFEBD3}
+\ExplSyntaxOn
+\str_new:N \g_rd_document_str
+\seq_new:N \g_rd_seen_seq
+\str_new:N \l_rd_text_str
+\str_new:N \l_rd_hex_str
+\int_new:N \l_rd_size_int
+\msg_new:nnn {reviewdesk}{invalid}{ReviewDesk:~#1}
+\cs_new_protected:Npn \rd_fail:n #1 { \msg_fatal:nnn {reviewdesk}{invalid}{#1} }
+% All PDF keys are internal indices; inserted values are restricted ASCII or hex.
+\ifXeTeX
+  \cs_new_protected:Npn \rd_info:n #1 {\special{pdf:docinfo~<<~#1~>>}}
+\else\ifLuaTeX
+  \cs_new_protected:Npn \rd_info:n #1 {\pdfextension info {#1}}
+\else\ifPDFTeX
+  \cs_new_protected:Npn \rd_info:n #1 {\pdfinfo{#1}}
+\else
+  \rd_fail:n {Use~a~supported~PDF~engine.}
+\fi\fi\fi
+\cs_generate_variant:Nn \rd_info:n {x}
+\NewDocumentCommand{\ReviewDocument}{m}{
+  \str_if_empty:NF \g_rd_document_str {\rd_fail:n{Set~the~document~ID~only~once.}}
+  \regex_match:nnF {\A[a-z0-9][a-z0-9.\-]{0,62}\Z} {#1}
+    {\rd_fail:n{Use~a~stable~lowercase~document~slug~of~at~most~63~characters.}}
+  \str_gset:Nn \g_rd_document_str {#1}
+}
+\cs_generate_variant:Nn \str_set_convert:Nnnn {NVnn}
+% Sign the unexpanded token string: TeX has already normalized spaces and
+% removed comments. Macro definitions and referenced content are not signed.
+\cs_new_protected:Npn \rd_field:nn #1#2 {
+  \str_set:Nx \l_rd_text_str {\tl_to_str:n{#2}}
+  \ifPDFTeX
+    \str_set_convert:NVnn \l_rd_hex_str \l_rd_text_str {utf8}{utf8/hex}
+  \else
+    \str_set_convert:NVnn \l_rd_hex_str \l_rd_text_str {}{utf8/hex}
+  \fi
+  \int_set:Nn \l_rd_size_int {\str_count:N \l_rd_hex_str}
+  \int_compare:nNnT {\l_rd_size_int} > {128000} {\rd_fail:n{Field~longer~than~64000~bytes.}}
+  \rd_info:x {/#1~(\int_use:N\l_rd_size_int)}
+  \int_step_inline:nnnn {1}{8000}{\l_rd_size_int}{
+    \rd_info:x {/#1x##1~(\str_range:Nnn \l_rd_hex_str {##1}{##1+7999})}
+  }
+}
+\cs_new_protected:Npn \rd_badge:nnnn #1#2#3#4 {
+  \href{https://github.com/atlargelabs/reviewdesk/blob/main/README.md\#review-#2}{
+    \colorbox{#3}{\color{#4}\footnotesize\sffamily\bfseries #1\quad #2}}
+}
+\NewDocumentCommand{\ResearchQuestion}{m m +m}{
+  \str_if_empty:NT \g_rd_document_str {\rd_fail:n{Set~a~document~ID~before~the~first~question.}}
+  \regex_match:nnF {\A[A-Z]+\-[0-9]{2,}\Z} {#1}{\rd_fail:n{Expected~an~ID~like~ABC-01.}}
+  \int_compare:nNnT {\tl_count:n{#1}} > {63} {\rd_fail:n{Question~ID~too~long.}}
+  \seq_if_in:NnT \g_rd_seen_seq {#1}{\rd_fail:n{Duplicate~question~ID.}}
+  \tl_if_blank:nT {#2}{\rd_fail:n{Missing~prompt.}}
+  \seq_gput_right:Nn \g_rd_seen_seq {#1}
+  \int_compare:nNnT {\seq_count:N\g_rd_seen_seq} > {2048} {\rd_fail:n{Too~many~questions.}}
+  \par\smallskip\noindent
+  \int_compare:nNnT {\seq_count:N\g_rd_seen_seq} = {1}{\rd_info:x {/ReviewDeskV1~(\g_rd_document_str)}}
+  \rd_info:x {/RD\seq_count:N\g_rd_seen_seq ID~(#1)}
+  \rd_field:nn {RD\seq_count:N\g_rd_seen_seq Q}{#2}
+  \tl_if_blank:nTF {#3}{
+    \rd_field:nn {RD\seq_count:N\g_rd_seen_seq A}{}
+    \rd_badge:nnnn{OPEN}{#1}{rdMint}{rdGreen}
+  }{
+    \rd_field:nn {RD\seq_count:N\g_rd_seen_seq A}{#3}
+    \rd_badge:nnnn{REVIEW}{#1}{rdCream}{rdAmber}
+  }
+  \quad\textbf{#2}\par\nobreak
+  \tl_if_blank:nF {#3}{\smallskip\noindent #3\par}
+  \medskip
+}
+\ExplSyntaxOff
+\endinput
