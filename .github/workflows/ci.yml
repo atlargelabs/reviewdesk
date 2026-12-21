@@ -37,7 +37,9 @@ jobs:
       - name: TeX Live and Poppler
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends texlive-latex-recommended texlive-xetex texlive-luatex tex-gyre fonts-texgyre-math poppler-utils
+          # The demo needs OpenType text and math fonts. tex-gyre alone
+          # does not install fonts-texgyre under --no-install-recommends.
+          sudo apt-get install -y --no-install-recommends texlive-latex-recommended texlive-xetex texlive-luatex fonts-texgyre fonts-texgyre-math poppler-utils
       - name: Check shell scripts and package interoperability
         env:
           ENGINE: ${{ matrix.engine }}
