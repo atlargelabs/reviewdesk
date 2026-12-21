@@ -42,7 +42,11 @@
   receipts .code:n = \str_gset:Nn \g_rd_receipts_str {#1},
   receipts .value_required:n = true
 }
-\cs_if_exist:NT \ProcessKeyOptions {\ProcessKeyOptions[reviewdesk]}
+% Older LaTeX kernels (including Tectonic's bundle) provide the
+% equivalent option processor in l3keys2e rather than in the kernel.
+\cs_if_exist:NTF \ProcessKeyOptions
+  {\ProcessKeyOptions[reviewdesk]}
+  {\RequirePackage{l3keys2e}\ProcessKeysOptions{reviewdesk}}
 \NewDocumentCommand{\ReviewReceipts}{m}{\str_gset:Nn \g_rd_receipts_str {#1}}
 \NewDocumentCommand{\ReviewDocument}{m}{
   \str_if_empty:NF \g_rd_document_str {\rd_fail:n{Set~the~document~ID~only~once.}}
@@ -100,7 +104,7 @@
         \rd_expect:n {I~approve~the~answer~(\int_eval:n {\l_rd_size_int/2}~UTF-8~bytes):}
         \rd_expect:n {\l_rd_text_str}
         \ior_str_map_inline:Nn \g_rd_receipt_ior {
-          \str_if_empty:nF {##1} {\bool_set_false:N \l_rd_match_bool}
+          \tl_if_empty:nF {##1} {\bool_set_false:N \l_rd_match_bool}
         }
         \ior_close:N \g_rd_receipt_ior
       }

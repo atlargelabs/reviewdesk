@@ -9,12 +9,16 @@ permissions:
 concurrency:
   group: reviewdesk-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
+# Checkout invokes git init before it can read the server's object format.
+# This repository uses SHA-256. Keep checkout pinned to the event commit.
+env:
+  GIT_DEFAULT_HASH: sha256
 jobs:
   viewer:
     runs-on: macos-15
     timeout-minutes: 12
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Compile app, exercise PDFKit and test disposable approvals
@@ -27,7 +31,7 @@ jobs:
       matrix:
         engine: [pdflatex, xelatex, lualatex]
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: TeX Live and Poppler

@@ -72,7 +72,7 @@ def receipts(folder):
     store = folder / 'signed receipts'
     store.mkdir()
     tricky = r'Café costs 100\% of \emph{two} $\alpha$ \LaTeX'
-    source = SAMPLE.replace(r'\usepackage{reviewdesk}', r'\usepackage[receipts=signed receipts]{reviewdesk}')
+    source = SAMPLE.replace(r'\usepackage{reviewdesk}', r'\usepackage[receipts={signed receipts}]{reviewdesk}')
     source = source.replace('The sum of two and two is five.', tricky)
     assert source != SAMPLE and tricky in source
     pending = {'DEMO-01': 'REVIEW', 'DEMO-02': 'REVIEW', 'DEMO-03': 'OPEN'}
@@ -100,7 +100,7 @@ def receipts(folder):
     assert save('DEMO-01', first[:first.rindex(b'Two hours')]) == pending
     assert save('DEMO-03', packet(doc, 'DEMO-03', fields[2][0], '')) == pending
     # The command form is equivalent to the package option.
-    source = source.replace(r'\usepackage[receipts=signed receipts]{reviewdesk}',
+    source = source.replace(r'\usepackage[receipts={signed receipts}]{reviewdesk}',
                             '\\usepackage{reviewdesk}\n\\ReviewReceipts{signed receipts}')
     assert save('DEMO-01', first) == dict(pending, **{'DEMO-01': 'VERIFIED'})
 
